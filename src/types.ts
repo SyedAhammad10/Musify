@@ -1,4 +1,4 @@
-export type Language = 'Hindi' | 'Telugu' | 'English';
+export type Language = 'Hindi' | 'Telugu' | 'English' | 'Tamil' | 'Punjabi' | 'Malayalam' | string;
 
 export interface Song {
   id: string;

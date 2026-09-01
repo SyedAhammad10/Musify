@@ -57,6 +57,75 @@ export const NowPlayingBar: React.FC<NowPlayingBarProps> = ({
   const [isQueueOpen, setIsQueueOpen] = useState(false);
   const [audioError, setAudioError] = useState(false);
 
+  // Web Audio Synth Fallback when external audio stream fails
+  const synthCtxRef = useRef<AudioContext | null>(null);
+  const synthIntervalRef = useRef<number | null>(null);
+
+  // Synth melody loop generator
+  const playSynthNote = (freq: number) => {
+    try {
+      if (!synthCtxRef.current) {
+        const AudioContextClass = window.AudioContext || (window as any).webkitAudioContext;
+        synthCtxRef.current = new AudioContextClass();
+      }
+      const ctx = synthCtxRef.current;
+      if (ctx.state === 'suspended') {
+        ctx.resume();
+      }
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(freq, ctx.currentTime);
+      const targetVol = isMuted ? 0 : volume * 0.15;
+      gain.gain.setValueAtTime(targetVol, ctx.currentTime);
+      gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.6);
+
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start();
+      osc.stop(ctx.currentTime + 0.6);
+    } catch (e) {
+      console.warn('Web Audio synth error:', e);
+    }
+  };
+
+  // Fallback timer and synth loop when audioError occurs
+  useEffect(() => {
+    if (!audioError || !isPlaying) {
+      if (synthIntervalRef.current) {
+        clearInterval(synthIntervalRef.current);
+        synthIntervalRef.current = null;
+      }
+      return;
+    }
+
+    const notes = [261.63, 293.66, 329.63, 349.23, 392.00, 440.00, 493.88, 523.25]; // C4 to C5 scale
+    let noteIdx = 0;
+
+    synthIntervalRef.current = window.setInterval(() => {
+      setCurrentTime((prev) => {
+        const totalDur = duration || currentSong?.durationSeconds || 240;
+        if (prev >= totalDur) {
+          onNextSong();
+          return 0;
+        }
+        return prev + 1;
+      });
+
+      // Play soft musical note
+      const freq = notes[noteIdx % notes.length];
+      playSynthNote(freq);
+      noteIdx++;
+    }, 1000);
+
+    return () => {
+      if (synthIntervalRef.current) {
+        clearInterval(synthIntervalRef.current);
+        synthIntervalRef.current = null;
+      }
+    };
+  }, [audioError, isPlaying, volume, isMuted, currentSong, duration]);
+
   // Sync audio source when song changes
   useEffect(() => {
     if (!currentSong) return;
@@ -69,7 +138,8 @@ export const NowPlayingBar: React.FC<NowPlayingBarProps> = ({
       audioRef.current.load();
       if (isPlaying) {
         audioRef.current.play().catch((err) => {
-          console.warn('Audio play request interrupted or blocked:', err);
+          console.warn('Audio play request interrupted or blocked, fallback synth active:', err);
+          setAudioError(true);
         });
       }
     }
@@ -81,7 +151,8 @@ export const NowPlayingBar: React.FC<NowPlayingBarProps> = ({
 
     if (isPlaying) {
       audioRef.current.play().catch((err) => {
-        console.warn('Audio play failed:', err);
+        console.warn('Audio play failed, fallback synth active:', err);
+        setAudioError(true);
       });
     } else {
       audioRef.current.pause();

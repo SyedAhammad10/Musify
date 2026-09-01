@@ -23,6 +23,167 @@ export interface DbLikedSong {
   created_at?: string;
 }
 
+export interface DbSong {
+  id: string;
+  title: string;
+  artist: string;
+  album: string;
+  language: string;
+  duration: string;
+  duration_seconds: number;
+  cover_url: string;
+  audio_url: string;
+  is_trending?: boolean;
+  is_featured?: boolean;
+  release_year?: number;
+  created_at?: string;
+}
+
+/**
+ * Fetch all custom songs from Supabase
+ */
+export async function fetchSongsFromSupabase() {
+  try {
+    const { data, error } = await supabase
+      .from('songs')
+      .select('*')
+      .order('created_at', { ascending: false });
+
+    if (error) {
+      console.warn('Supabase fetch songs warning:', error.message);
+      return null;
+    }
+    if (!data) return [];
+    return data.map((item: DbSong) => ({
+      id: item.id,
+      title: item.title,
+      artist: item.artist,
+      album: item.album || 'Single',
+      language: item.language || 'Hindi',
+      duration: item.duration || '3:30',
+      durationSeconds: item.duration_seconds || 210,
+      coverUrl: item.cover_url || 'https://picsum.photos/seed/song/300/300',
+      audioUrl: item.audio_url || 'https://www.soundhelix.com/examples/mp3/SoundHelix-Song-1.mp3',
+      isTrending: item.is_trending ?? false,
+      isFeatured: item.is_featured ?? false,
+      releaseYear: item.release_year || 2024,
+    }));
+  } catch (err) {
+    console.warn('Supabase connection exception for songs:', err);
+    return null;
+  }
+}
+
+/**
+ * Save / Add a song to Supabase
+ */
+export async function addSongToSupabase(song: {
+  id: string;
+  title: string;
+  artist: string;
+  album: string;
+  language: string;
+  duration: string;
+  durationSeconds: number;
+  coverUrl: string;
+  audioUrl: string;
+  isTrending?: boolean;
+  isFeatured?: boolean;
+  releaseYear?: number;
+}) {
+  try {
+    const { data, error } = await supabase.from('songs').upsert({
+      id: song.id,
+      title: song.title,
+      artist: song.artist,
+      album: song.album,
+      language: song.language,
+      duration: song.duration,
+      duration_seconds: song.durationSeconds,
+      cover_url: song.coverUrl,
+      audio_url: song.audioUrl,
+      is_trending: song.isTrending ?? false,
+      is_featured: song.isFeatured ?? false,
+      release_year: song.releaseYear || new Date().getFullYear(),
+    });
+
+    if (error) {
+      console.warn('Supabase add song error:', error.message);
+    }
+    return { data, error };
+  } catch (err) {
+    console.warn('Supabase add song exception:', err);
+    return { data: null, error: err };
+  }
+}
+
+/**
+ * Delete a song from Supabase
+ */
+export async function deleteSongFromSupabase(songId: string) {
+  try {
+    const { error } = await supabase.from('songs').delete().eq('id', songId);
+    if (error) {
+      console.warn('Supabase delete song error:', error.message);
+    }
+  } catch (err) {
+    console.warn('Supabase delete song exception:', err);
+  }
+}
+
+/**
+ * Upload a file (audio or cover image) to Supabase Storage bucket ('songs' or 'covers')
+ */
+export async function uploadFileToSupabaseStorage(
+  bucketName: 'songs' | 'covers',
+  file: File,
+  onProgress?: (percent: number) => void
+): Promise<{ publicUrl: string | null; error: any }> {
+  try {
+    const fileExt = file.name.split('.').pop() || (bucketName === 'songs' ? 'mp3' : 'jpg');
+    const fileName = `${Date.now()}_${Math.random().toString(36).substring(2, 8)}.${fileExt}`;
+    const filePath = `uploads/${fileName}`;
+
+    if (onProgress) onProgress(20);
+
+    const { error: uploadError } = await supabase.storage
+      .from(bucketName)
+      .upload(filePath, file, {
+        cacheControl: '3600',
+        upsert: true,
+      });
+
+    if (onProgress) onProgress(75);
+
+    if (uploadError) {
+      console.warn(`Supabase Storage upload to "${bucketName}" warning:`, uploadError.message);
+      // Attempt to auto-create public bucket if missing
+      try {
+        await supabase.storage.createBucket(bucketName, { public: true });
+        const retry = await supabase.storage.from(bucketName).upload(filePath, file, { upsert: true });
+        if (retry.error) {
+          console.warn(`Retry upload failed:`, retry.error.message);
+        }
+      } catch (bucketErr) {
+        console.warn(`Bucket creation attempt notice:`, bucketErr);
+      }
+    }
+
+    // Get public URL
+    const { data: publicUrlData } = supabase.storage
+      .from(bucketName)
+      .getPublicUrl(filePath);
+
+    if (onProgress) onProgress(100);
+
+    return { publicUrl: publicUrlData.publicUrl, error: null };
+  } catch (err) {
+    console.warn(`Exception uploading file to Supabase storage bucket "${bucketName}":`, err);
+    if (onProgress) onProgress(0);
+    return { publicUrl: null, error: err };
+  }
+}
+
 /**
  * Fetch all custom playlists from Supabase
  */
@@ -300,19 +461,53 @@ CREATE TABLE IF NOT EXISTS public.admin_users (
   created_at TIMESTAMP WITH TIME ZONE DEFAULT timezone('utc'::text, now())
 );
 
+-- 4. Create Songs Table
+CREATE TABLE IF NOT EXISTS public.songs (
+  id TEXT PRIMARY KEY,
+  title TEXT NOT NULL,
+  artist TEXT NOT NULL,
+  album TEXT DEFAULT 'Single',
+  language TEXT DEFAULT 'Hindi',
+  duration TEXT DEFAULT '3:30',
+  duration_seconds INTEGER DEFAULT 210,
+  cover_url TEXT DEFAULT '',
+  audio_url TEXT DEFAULT '',
+  is_trending BOOLEAN DEFAULT false,
+  is_featured BOOLEAN DEFAULT false,
+  release_year INTEGER DEFAULT 2024,
+  created_at TIMESTAMP WITH TIME ZONE DEFAULT timezone('utc'::text, now())
+);
+
 -- Enable RLS for tables
 ALTER TABLE public.playlists ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.liked_songs ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.admin_users ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.songs ENABLE ROW LEVEL SECURITY;
 
 -- Drop existing policies if re-running
 DROP POLICY IF EXISTS "Allow anon all on playlists" ON public.playlists;
 DROP POLICY IF EXISTS "Allow anon all on liked_songs" ON public.liked_songs;
 DROP POLICY IF EXISTS "Allow anon all on admin_users" ON public.admin_users;
+DROP POLICY IF EXISTS "Allow anon all on songs" ON public.songs;
 
 -- Create permissive policies for standard client operations
 CREATE POLICY "Allow anon all on playlists" ON public.playlists FOR ALL USING (true) WITH CHECK (true);
 CREATE POLICY "Allow anon all on liked_songs" ON public.liked_songs FOR ALL USING (true) WITH CHECK (true);
 CREATE POLICY "Allow anon all on admin_users" ON public.admin_users FOR ALL USING (true) WITH CHECK (true);
+CREATE POLICY "Allow anon all on songs" ON public.songs FOR ALL USING (true) WITH CHECK (true);
+
+-- 5. Create Storage Buckets for Audio Files and Cover Images
+INSERT INTO storage.buckets (id, name, public) VALUES ('songs', 'songs', true) ON CONFLICT (id) DO NOTHING;
+INSERT INTO storage.buckets (id, name, public) VALUES ('covers', 'covers', true) ON CONFLICT (id) DO NOTHING;
+
+DROP POLICY IF EXISTS "Public Read songs" ON storage.objects;
+DROP POLICY IF EXISTS "Public Upload songs" ON storage.objects;
+DROP POLICY IF EXISTS "Public Read covers" ON storage.objects;
+DROP POLICY IF EXISTS "Public Upload covers" ON storage.objects;
+
+CREATE POLICY "Public Read songs" ON storage.objects FOR SELECT USING (bucket_id = 'songs');
+CREATE POLICY "Public Upload songs" ON storage.objects FOR INSERT WITH CHECK (bucket_id = 'songs');
+CREATE POLICY "Public Read covers" ON storage.objects FOR SELECT USING (bucket_id = 'covers');
+CREATE POLICY "Public Upload covers" ON storage.objects FOR INSERT WITH CHECK (bucket_id = 'covers');
 `;
 

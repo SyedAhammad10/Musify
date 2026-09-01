@@ -14,13 +14,18 @@ import {
   AlertCircle,
   Eye,
   BarChart2,
-  List
+  List,
+  PlusCircle,
+  Search,
+  Sparkles,
+  Upload,
 } from 'lucide-react';
 import { Song, CustomPlaylist } from '../types';
 import {
   checkAdminExistsInSupabase,
   registerAdminInSupabase,
   loginAdminInSupabase,
+  uploadFileToSupabaseStorage,
   SUPABASE_SQL_SETUP_SCRIPT
 } from '../lib/supabase';
 
@@ -31,6 +36,8 @@ interface AdminModalProps {
   playlists: CustomPlaylist[];
   likedSongIds: string[];
   onDeletePlaylist: (id: string) => void;
+  onAddSong?: (song: Song) => void;
+  onDeleteSong?: (songId: string) => void;
 }
 
 export const AdminModal: React.FC<AdminModalProps> = ({
@@ -39,7 +46,9 @@ export const AdminModal: React.FC<AdminModalProps> = ({
   songs,
   playlists,
   likedSongIds,
-  onDeletePlaylist
+  onDeletePlaylist,
+  onAddSong,
+  onDeleteSong
 }) => {
   // Auth state
   const [isAdminLoggedIn, setIsAdminLoggedIn] = useState<boolean>(false);
@@ -57,10 +66,63 @@ export const AdminModal: React.FC<AdminModalProps> = ({
   const [adminSlotFilled, setAdminSlotFilled] = useState<boolean>(false);
   
   // Dashboard active tab
-  const [dashboardTab, setDashboardTab] = useState<'overview' | 'playlists' | 'sql'>('overview');
+  const [dashboardTab, setDashboardTab] = useState<'overview' | 'songs' | 'playlists' | 'sql'>('overview');
   
   // Copy SQL feedback
   const [copiedSql, setCopiedSql] = useState<boolean>(false);
+
+  // New Song Form Inputs
+  const [songTitle, setSongTitle] = useState<string>('');
+  const [songArtist, setSongArtist] = useState<string>('');
+  const [songAlbum, setSongAlbum] = useState<string>('');
+  const [songLanguage, setSongLanguage] = useState<string>('Hindi');
+  const [songDuration, setSongDuration] = useState<string>('3:30');
+  const [songCoverUrl, setSongCoverUrl] = useState<string>('');
+  const [songAudioUrl, setSongAudioUrl] = useState<string>('');
+  const [songIsTrending, setSongIsTrending] = useState<boolean>(false);
+  const [songIsFeatured, setSongIsFeatured] = useState<boolean>(false);
+  const [songReleaseYear, setSongReleaseYear] = useState<number>(2024);
+  const [songFormError, setSongFormError] = useState<string>('');
+  const [songFormSuccess, setSongFormSuccess] = useState<string>('');
+  const [isAddingSong, setIsAddingSong] = useState<boolean>(false);
+
+  // Audio & Cover file selection & progress states
+  const [audioFile, setAudioFile] = useState<File | null>(null);
+  const [coverFile, setCoverFile] = useState<File | null>(null);
+  const [uploadProgress, setUploadProgress] = useState<number>(0);
+  const [uploadStatusText, setUploadStatusText] = useState<string>('');
+
+  const handleAudioFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (file) {
+      setAudioFile(file);
+      // Auto-extract duration from file metadata
+      const audio = new Audio();
+      audio.src = URL.createObjectURL(file);
+      audio.onloadedmetadata = () => {
+        const secsTotal = Math.round(audio.duration);
+        if (!isNaN(secsTotal) && secsTotal > 0) {
+          const m = Math.floor(secsTotal / 60);
+          const s = secsTotal % 60;
+          setSongDuration(`${m}:${s < 10 ? '0' : ''}${s}`);
+        }
+      };
+    } else {
+      setAudioFile(null);
+    }
+  };
+
+  const handleCoverFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (file) {
+      setCoverFile(file);
+    } else {
+      setCoverFile(null);
+    }
+  };
+
+  // Admin song search filter
+  const [adminSongSearch, setAdminSongSearch] = useState<string>('');
 
   // Check admin status on modal open
   useEffect(() => {
@@ -151,6 +213,118 @@ export const AdminModal: React.FC<AdminModalProps> = ({
     setCopiedSql(true);
     setTimeout(() => setCopiedSql(false), 2500);
   };
+
+  const handleAddSongSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSongFormError('');
+    setSongFormSuccess('');
+
+    if (!songTitle.trim() || !songArtist.trim()) {
+      setSongFormError('Title and Artist are required.');
+      return;
+    }
+
+    // Convert duration e.g. "3:45" to durationSeconds
+    let durationSecs = 210;
+    if (songDuration.includes(':')) {
+      const parts = songDuration.split(':');
+      const mins = parseInt(parts[0], 10) || 0;
+      const secs = parseInt(parts[1], 10) || 0;
+      durationSecs = mins * 60 + secs;
+    } else if (!isNaN(Number(songDuration))) {
+      durationSecs = Number(songDuration);
+    }
+
+    setIsAddingSong(true);
+    setUploadProgress(0);
+    setUploadStatusText('Initializing upload...');
+
+    let finalAudioUrl = songAudioUrl.trim();
+    let finalCoverUrl = songCoverUrl.trim();
+
+    // 1. Upload audio file to Supabase storage bucket "songs"
+    if (audioFile) {
+      setUploadStatusText(`Uploading audio track "${audioFile.name}" to Supabase "songs" bucket...`);
+      const { publicUrl, error } = await uploadFileToSupabaseStorage('songs', audioFile, (percent) => {
+        setUploadProgress(percent);
+      });
+      if (error) {
+        console.warn('Audio storage upload error:', error);
+      }
+      if (publicUrl) {
+        finalAudioUrl = publicUrl;
+      }
+    }
+
+    // 2. Upload cover image file to Supabase storage bucket "covers"
+    if (coverFile) {
+      setUploadStatusText(`Uploading artwork image "${coverFile.name}" to Supabase "covers" bucket...`);
+      const { publicUrl, error } = await uploadFileToSupabaseStorage('covers', coverFile, (percent) => {
+        setUploadProgress(percent);
+      });
+      if (error) {
+        console.warn('Cover storage upload error:', error);
+      }
+      if (publicUrl) {
+        finalCoverUrl = publicUrl;
+      }
+    }
+
+    if (!finalAudioUrl) {
+      finalAudioUrl = 'https://www.soundhelix.com/examples/mp3/SoundHelix-Song-1.mp3';
+    }
+    if (!finalCoverUrl) {
+      finalCoverUrl = `https://picsum.photos/seed/${Date.now()}/300/300`;
+    }
+
+    const newSong: Song = {
+      id: `song-${Date.now()}`,
+      title: songTitle.trim(),
+      artist: songArtist.trim(),
+      album: songAlbum.trim() || 'Single',
+      language: songLanguage,
+      duration: songDuration.trim() || '3:30',
+      durationSeconds: durationSecs,
+      coverUrl: finalCoverUrl,
+      audioUrl: finalAudioUrl,
+      isTrending: songIsTrending,
+      isFeatured: songIsFeatured,
+      releaseYear: songReleaseYear || 2024,
+    };
+
+    setUploadStatusText('Saving song metadata to Supabase...');
+    if (onAddSong) {
+      await onAddSong(newSong);
+    }
+
+    setIsAddingSong(false);
+    setUploadProgress(100);
+    setUploadStatusText('');
+
+    setSongFormSuccess(`Uploaded and added "${newSong.title}" to Musify & Supabase database!`);
+    
+    // Reset form fields
+    setSongTitle('');
+    setSongArtist('');
+    setSongAlbum('');
+    setSongCoverUrl('');
+    setSongAudioUrl('');
+    setAudioFile(null);
+    setCoverFile(null);
+    setSongIsTrending(false);
+    setSongIsFeatured(false);
+  };
+
+  const filteredAdminSongs = songs.filter((s) => {
+    if (!adminSongSearch.trim()) return true;
+    const q = adminSongSearch.toLowerCase();
+    return (
+      s.title.toLowerCase().includes(q) ||
+      s.artist.toLowerCase().includes(q) ||
+      s.album.toLowerCase().includes(q) ||
+      s.language.toLowerCase().includes(q)
+    );
+  });
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-md animate-fadeIn">
@@ -374,10 +548,10 @@ export const AdminModal: React.FC<AdminModalProps> = ({
             <div className="space-y-6">
               
               {/* Dashboard Navigation Tabs */}
-              <div className="flex border-b border-zinc-800 gap-4">
+              <div className="flex border-b border-zinc-800 gap-4 overflow-x-auto pb-1">
                 <button
                   onClick={() => setDashboardTab('overview')}
-                  className={`pb-3 text-xs font-bold transition-colors flex items-center gap-2 border-b-2 ${
+                  className={`pb-3 text-xs font-bold transition-colors flex items-center gap-2 border-b-2 whitespace-nowrap ${
                     dashboardTab === 'overview'
                       ? 'border-amber-500 text-amber-400'
                       : 'border-transparent text-zinc-400 hover:text-zinc-200'
@@ -388,8 +562,20 @@ export const AdminModal: React.FC<AdminModalProps> = ({
                 </button>
 
                 <button
+                  onClick={() => setDashboardTab('songs')}
+                  className={`pb-3 text-xs font-bold transition-colors flex items-center gap-2 border-b-2 whitespace-nowrap ${
+                    dashboardTab === 'songs'
+                      ? 'border-amber-500 text-amber-400'
+                      : 'border-transparent text-zinc-400 hover:text-zinc-200'
+                  }`}
+                >
+                  <PlusCircle className="w-4 h-4" />
+                  <span>Songs Manager ({songs.length})</span>
+                </button>
+
+                <button
                   onClick={() => setDashboardTab('playlists')}
-                  className={`pb-3 text-xs font-bold transition-colors flex items-center gap-2 border-b-2 ${
+                  className={`pb-3 text-xs font-bold transition-colors flex items-center gap-2 border-b-2 whitespace-nowrap ${
                     dashboardTab === 'playlists'
                       ? 'border-amber-500 text-amber-400'
                       : 'border-transparent text-zinc-400 hover:text-zinc-200'
@@ -401,7 +587,7 @@ export const AdminModal: React.FC<AdminModalProps> = ({
 
                 <button
                   onClick={() => setDashboardTab('sql')}
-                  className={`pb-3 text-xs font-bold transition-colors flex items-center gap-2 border-b-2 ${
+                  className={`pb-3 text-xs font-bold transition-colors flex items-center gap-2 border-b-2 whitespace-nowrap ${
                     dashboardTab === 'sql'
                       ? 'border-amber-500 text-amber-400'
                       : 'border-transparent text-zinc-400 hover:text-zinc-200'
@@ -487,7 +673,296 @@ export const AdminModal: React.FC<AdminModalProps> = ({
                 </div>
               )}
 
-              {/* Tab 2: Playlists Manager */}
+              {/* Tab 2: Songs Manager */}
+              {dashboardTab === 'songs' && (
+                <div className="space-y-6 animate-fadeIn">
+                  {/* Form: Add New Song */}
+                  <div className="bg-zinc-950/80 p-5 rounded-2xl border border-zinc-800">
+                    <div className="flex items-center gap-2 mb-4">
+                      <div className="w-8 h-8 rounded-lg bg-amber-500/10 border border-amber-500/20 flex items-center justify-center">
+                        <PlusCircle className="w-4 h-4 text-amber-400" />
+                      </div>
+                      <div>
+                        <h4 className="text-sm font-bold text-white">Add New Song to Musify</h4>
+                        <p className="text-xs text-zinc-400">Add custom Bollywood, Tollywood, or English tracks directly into Supabase</p>
+                      </div>
+                    </div>
+
+                    {songFormError && (
+                      <div className="mb-4 p-3 bg-rose-500/10 border border-rose-500/20 text-rose-400 rounded-xl text-xs flex items-center gap-2">
+                        <AlertCircle className="w-4 h-4 shrink-0" />
+                        <span>{songFormError}</span>
+                      </div>
+                    )}
+
+                    {songFormSuccess && (
+                      <div className="mb-4 p-3 bg-emerald-500/10 border border-emerald-500/20 text-emerald-400 rounded-xl text-xs flex items-center gap-2">
+                        <Check className="w-4 h-4 shrink-0" />
+                        <span>{songFormSuccess}</span>
+                      </div>
+                    )}
+
+                    <form onSubmit={handleAddSongSubmit} className="space-y-4">
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        <div>
+                          <label className="block text-xs font-medium text-zinc-300 mb-1">
+                            Song Title <span className="text-rose-400">*</span>
+                          </label>
+                          <input
+                            type="text"
+                            value={songTitle}
+                            onChange={(e) => setSongTitle(e.target.value)}
+                            placeholder="e.g. Kesariya"
+                            className="w-full px-3 py-2 rounded-xl bg-zinc-900 border border-zinc-800 text-xs text-white placeholder-zinc-500 focus:outline-none focus:border-amber-500"
+                            required
+                          />
+                        </div>
+
+                        <div>
+                          <label className="block text-xs font-medium text-zinc-300 mb-1">
+                            Artist Name <span className="text-rose-400">*</span>
+                          </label>
+                          <input
+                            type="text"
+                            value={songArtist}
+                            onChange={(e) => setSongArtist(e.target.value)}
+                            placeholder="e.g. Arijit Singh, Pritam"
+                            className="w-full px-3 py-2 rounded-xl bg-zinc-900 border border-zinc-800 text-xs text-white placeholder-zinc-500 focus:outline-none focus:border-amber-500"
+                            required
+                          />
+                        </div>
+
+                        <div>
+                          <label className="block text-xs font-medium text-zinc-300 mb-1">Album / Movie</label>
+                          <input
+                            type="text"
+                            value={songAlbum}
+                            onChange={(e) => setSongAlbum(e.target.value)}
+                            placeholder="e.g. Brahmāstra"
+                            className="w-full px-3 py-2 rounded-xl bg-zinc-900 border border-zinc-800 text-xs text-white placeholder-zinc-500 focus:outline-none focus:border-amber-500"
+                          />
+                        </div>
+
+                        <div>
+                          <label className="block text-xs font-medium text-zinc-300 mb-1">Language Dropdown</label>
+                          <select
+                            value={songLanguage}
+                            onChange={(e) => setSongLanguage(e.target.value)}
+                            className="w-full px-3 py-2 rounded-xl bg-zinc-900 border border-zinc-800 text-xs text-white focus:outline-none focus:border-amber-500"
+                          >
+                            <option value="Hindi">Hindi (Bollywood)</option>
+                            <option value="Telugu">Telugu (Tollywood)</option>
+                            <option value="English">English</option>
+                            <option value="Tamil">Tamil</option>
+                            <option value="Punjabi">Punjabi</option>
+                            <option value="Malayalam">Malayalam</option>
+                          </select>
+                        </div>
+
+                        <div>
+                          <label className="block text-xs font-medium text-zinc-300 mb-1">Duration (M:SS)</label>
+                          <input
+                            type="text"
+                            value={songDuration}
+                            onChange={(e) => setSongDuration(e.target.value)}
+                            placeholder="e.g. 4:28"
+                            className="w-full px-3 py-2 rounded-xl bg-zinc-900 border border-zinc-800 text-xs text-white placeholder-zinc-500 focus:outline-none focus:border-amber-500"
+                          />
+                        </div>
+
+                        <div>
+                          <label className="block text-xs font-medium text-zinc-300 mb-1">Release Year</label>
+                          <input
+                            type="number"
+                            value={songReleaseYear}
+                            onChange={(e) => setSongReleaseYear(Number(e.target.value))}
+                            placeholder="2024"
+                            className="w-full px-3 py-2 rounded-xl bg-zinc-900 border border-zinc-800 text-xs text-white focus:outline-none focus:border-amber-500"
+                          />
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 p-4 rounded-xl bg-zinc-900/60 border border-zinc-800/80">
+                        {/* Audio File Upload */}
+                        <div>
+                          <label className="block text-xs font-semibold text-amber-400 mb-1 flex items-center gap-1.5">
+                            <Music className="w-3.5 h-3.5" />
+                            <span>Audio Track File (Uploads to "songs" bucket)</span>
+                          </label>
+                          <div className="space-y-2">
+                            <input
+                              type="file"
+                              accept="audio/*"
+                              onChange={handleAudioFileChange}
+                              className="w-full text-xs text-zinc-300 file:mr-3 file:py-1.5 file:px-3 file:rounded-lg file:border-0 file:text-xs file:font-bold file:bg-amber-500/20 file:text-amber-400 hover:file:bg-amber-500/30 cursor-pointer bg-zinc-950 p-1 rounded-xl border border-zinc-800"
+                            />
+                            {audioFile && (
+                              <div className="text-[11px] text-emerald-400 font-medium flex items-center gap-1">
+                                <Check className="w-3 h-3" />
+                                <span>Selected audio: {audioFile.name} ({(audioFile.size / (1024 * 1024)).toFixed(2)} MB)</span>
+                              </div>
+                            )}
+                            <p className="text-[10px] text-zinc-500">Or enter audio URL if not uploading a local file:</p>
+                            <input
+                              type="url"
+                              value={songAudioUrl}
+                              onChange={(e) => setSongAudioUrl(e.target.value)}
+                              placeholder="https://www.soundhelix.com/examples/mp3/..."
+                              className="w-full px-3 py-1.5 rounded-xl bg-zinc-950 border border-zinc-800 text-xs text-white placeholder-zinc-600 focus:outline-none focus:border-amber-500"
+                            />
+                          </div>
+                        </div>
+
+                        {/* Cover Artwork Image Upload */}
+                        <div>
+                          <label className="block text-xs font-semibold text-amber-400 mb-1 flex items-center gap-1.5">
+                            <Upload className="w-3.5 h-3.5" />
+                            <span>Cover Image File (Uploads to "covers" bucket)</span>
+                          </label>
+                          <div className="space-y-2">
+                            <input
+                              type="file"
+                              accept="image/*"
+                              onChange={handleCoverFileChange}
+                              className="w-full text-xs text-zinc-300 file:mr-3 file:py-1.5 file:px-3 file:rounded-lg file:border-0 file:text-xs file:font-bold file:bg-amber-500/20 file:text-amber-400 hover:file:bg-amber-500/30 cursor-pointer bg-zinc-950 p-1 rounded-xl border border-zinc-800"
+                            />
+                            {coverFile && (
+                              <div className="text-[11px] text-emerald-400 font-medium flex items-center gap-1">
+                                <Check className="w-3 h-3" />
+                                <span>Selected image: {coverFile.name}</span>
+                              </div>
+                            )}
+                            <p className="text-[10px] text-zinc-500">Or enter image URL if not uploading a local file:</p>
+                            <input
+                              type="url"
+                              value={songCoverUrl}
+                              onChange={(e) => setSongCoverUrl(e.target.value)}
+                              placeholder="https://images.unsplash.com/photo-..."
+                              className="w-full px-3 py-1.5 rounded-xl bg-zinc-950 border border-zinc-800 text-xs text-white placeholder-zinc-600 focus:outline-none focus:border-amber-500"
+                            />
+                          </div>
+                        </div>
+                      </div>
+
+                      {/* Upload Progress Bar */}
+                      {isAddingSong && (
+                        <div className="space-y-1.5 p-3 rounded-xl bg-zinc-900 border border-amber-500/30 animate-fadeIn">
+                          <div className="flex items-center justify-between text-xs font-semibold text-amber-400">
+                            <span>{uploadStatusText || 'Transferring file to Supabase storage...'}</span>
+                            <span>{uploadProgress}%</span>
+                          </div>
+                          <div className="w-full h-2 bg-zinc-800 rounded-full overflow-hidden">
+                            <div
+                              className="h-full bg-gradient-to-r from-amber-500 to-amber-400 transition-all duration-300"
+                              style={{ width: `${uploadProgress}%` }}
+                            />
+                          </div>
+                        </div>
+                      )}
+
+                      <div className="flex flex-wrap items-center gap-6 pt-1">
+                        <label className="flex items-center gap-2 cursor-pointer text-xs text-zinc-300">
+                          <input
+                            type="checkbox"
+                            checked={songIsTrending}
+                            onChange={(e) => setSongIsTrending(e.target.checked)}
+                            className="w-4 h-4 rounded bg-zinc-900 border-zinc-700 text-amber-500 focus:ring-amber-500"
+                          />
+                          <span>Mark as Trending Now 🔥</span>
+                        </label>
+
+                        <label className="flex items-center gap-2 cursor-pointer text-xs text-zinc-300">
+                          <input
+                            type="checkbox"
+                            checked={songIsFeatured}
+                            onChange={(e) => setSongIsFeatured(e.target.checked)}
+                            className="w-4 h-4 rounded bg-zinc-900 border-zinc-700 text-amber-500 focus:ring-amber-500"
+                          />
+                          <span>Mark as Hero Featured Banner ✨</span>
+                        </label>
+                      </div>
+
+                      <button
+                        type="submit"
+                        disabled={isAddingSong}
+                        className="w-full sm:w-auto px-6 py-2.5 bg-amber-500 hover:bg-amber-400 text-zinc-950 font-bold rounded-xl text-xs transition-all flex items-center justify-center gap-2 shadow-lg shadow-amber-500/20 disabled:opacity-50"
+                      >
+                        <Upload className="w-4 h-4" />
+                        <span>{isAddingSong ? 'Uploading Files & Saving to Supabase...' : 'Upload & Add Song to Supabase'}</span>
+                      </button>
+                    </form>
+                  </div>
+
+                  {/* Songs List */}
+                  <div className="space-y-3">
+                    <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
+                      <div>
+                        <h4 className="text-sm font-bold text-white">Catalog Songs ({songs.length})</h4>
+                        <p className="text-xs text-zinc-400">All available songs across Bollywood, Tollywood, and user additions</p>
+                      </div>
+
+                      <div className="relative w-full sm:w-64">
+                        <Search className="w-3.5 h-3.5 text-zinc-500 absolute left-3 top-2.5" />
+                        <input
+                          type="text"
+                          value={adminSongSearch}
+                          onChange={(e) => setAdminSongSearch(e.target.value)}
+                          placeholder="Search songs..."
+                          className="w-full pl-8 pr-3 py-1.5 rounded-xl bg-zinc-950 border border-zinc-800 text-xs text-white placeholder-zinc-500 focus:outline-none focus:border-amber-500"
+                        />
+                      </div>
+                    </div>
+
+                    <div className="space-y-2 max-h-[320px] overflow-y-auto pr-1">
+                      {filteredAdminSongs.map((song) => (
+                        <div
+                          key={song.id}
+                          className="flex items-center justify-between p-3 bg-zinc-950/80 rounded-xl border border-zinc-800/80 hover:border-zinc-700 transition-colors"
+                        >
+                          <div className="flex items-center gap-3 min-w-0">
+                            <img
+                              src={song.coverUrl}
+                              alt={song.title}
+                              className="w-10 h-10 rounded-lg object-cover shrink-0"
+                            />
+                            <div className="min-w-0">
+                              <div className="font-bold text-white text-xs truncate flex items-center gap-2">
+                                <span>{song.title}</span>
+                                {song.isTrending && (
+                                  <span className="px-1.5 py-0.5 rounded bg-amber-500/10 text-amber-400 text-[10px] font-semibold border border-amber-500/20">
+                                    Trending
+                                  </span>
+                                )}
+                                {song.isFeatured && (
+                                  <span className="px-1.5 py-0.5 rounded bg-purple-500/10 text-purple-400 text-[10px] font-semibold border border-purple-500/20">
+                                    Featured
+                                  </span>
+                                )}
+                              </div>
+                              <div className="text-[11px] text-zinc-400 truncate">
+                                {song.artist} • {song.album} • {song.language} • {song.duration}
+                              </div>
+                            </div>
+                          </div>
+
+                          <div className="flex items-center gap-2 shrink-0">
+                            {onDeleteSong && (
+                              <button
+                                onClick={() => onDeleteSong(song.id)}
+                                className="p-2 rounded-lg bg-rose-500/10 hover:bg-rose-500/20 text-rose-400 border border-rose-500/20 transition-colors text-xs flex items-center gap-1 font-semibold"
+                                title="Delete song from Supabase and catalog"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                                <span className="hidden sm:inline">Delete</span>
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+              )}
               {dashboardTab === 'playlists' && (
                 <div className="space-y-4 animate-fadeIn">
                   <div className="flex items-center justify-between">

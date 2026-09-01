@@ -9,6 +9,9 @@ import {
   fetchLikedSongsFromSupabase,
   addLikedSongToSupabase,
   removeLikedSongFromSupabase,
+  fetchSongsFromSupabase,
+  addSongToSupabase,
+  deleteSongFromSupabase,
 } from './lib/supabase';
 import { Navbar } from './components/Navbar';
 import { HeroBanner } from './components/HeroBanner';
@@ -22,7 +25,7 @@ import { NowPlayingBar } from './components/NowPlayingBar';
 import { Footer } from './components/Footer';
 
 export default function App() {
-  const [allSongs] = useState<Song[]>(ALL_SONGS);
+  const [allSongs, setAllSongs] = useState<Song[]>(ALL_SONGS);
   const [likedSongIds, setLikedSongIds] = useState<string[]>([
     'bolly-1',
     'bolly-2',
@@ -70,7 +73,15 @@ export default function App() {
   // Sync state with Supabase on mount
   useEffect(() => {
     async function loadSupabaseData() {
-      // 1. Fetch playlists
+      // 1. Fetch songs from Supabase table
+      const dbSongs = await fetchSongsFromSupabase();
+      if (dbSongs && dbSongs.length > 0) {
+        const staticIds = new Set(ALL_SONGS.map((s) => s.id));
+        const newDbSongs = dbSongs.filter((s) => !staticIds.has(s.id));
+        setAllSongs([...newDbSongs, ...ALL_SONGS]);
+      }
+
+      // 2. Fetch playlists
       const dbPlaylists = await fetchPlaylistsFromSupabase();
       if (dbPlaylists && dbPlaylists.length > 0) {
         const formatted: CustomPlaylist[] = dbPlaylists.map((p) => ({
@@ -90,7 +101,7 @@ export default function App() {
         });
       }
 
-      // 2. Fetch liked songs
+      // 3. Fetch liked songs
       const dbLikedSongs = await fetchLikedSongsFromSupabase();
       if (dbLikedSongs && dbLikedSongs.length > 0) {
         setLikedSongIds(dbLikedSongs);
@@ -99,6 +110,18 @@ export default function App() {
 
     loadSupabaseData();
   }, []);
+
+  // Add Song Handler (writes to Supabase and updates local state)
+  const handleAddSong = async (newSong: Song) => {
+    setAllSongs((prev) => [newSong, ...prev]);
+    await addSongToSupabase(newSong);
+  };
+
+  // Delete Song Handler (deletes from Supabase and updates local state)
+  const handleDeleteSong = async (songId: string) => {
+    setAllSongs((prev) => prev.filter((s) => s.id !== songId));
+    await deleteSongFromSupabase(songId);
+  };
 
   // Playback Queue & Active State
   const [queue, setQueue] = useState<Song[]>(ALL_SONGS);
@@ -389,6 +412,8 @@ export default function App() {
         playlists={customPlaylists}
         likedSongIds={likedSongIds}
         onDeletePlaylist={handleDeletePlaylist}
+        onAddSong={handleAddSong}
+        onDeleteSong={handleDeleteSong}
       />
 
       {/* Modal: User Sign In & Sign Up (Supabase Auth) */}
